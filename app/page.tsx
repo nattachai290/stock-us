@@ -544,7 +544,7 @@ export default function App() {
   // swaps the numbers in place. Manual presses keep the full progress reporting.
   // Quotes are merged by symbol onto whatever the holdings are NOW, never onto the copy
   // the refresh started from, and the refresh abandons itself if the portfolio changed.
-  const refreshPrices = async (silent = false) => {
+  const refreshPrices = async (silent = false, onlySymbols?: string[]) => {
     const startPort = portIdRef.current;
     const startList = holdingsRef.current;
     if (!startList.length) return;
@@ -553,7 +553,10 @@ export default function App() {
     let latest = startList;
     try {
       const BATCH = 20; const errors: string[] = [];
-      const fetchList = startList.filter((h:any)=>!h.hidden); // skip deleted-but-archived entries
+      // skip deleted-but-archived entries; `onlySymbols` narrows a retry to the handful
+      // that failed, instead of re-pulling a hundred quotes to reach the one that didn't.
+      const only = onlySymbols?.length ? new Set(onlySymbols.map(x => x.toUpperCase())) : null;
+      const fetchList = startList.filter((h:any)=>!h.hidden && (!only || only.has(String(h.symbol).toUpperCase())));
       const totalBatches = Math.ceil(fetchList.length / BATCH);
       for (let i = 0; i < fetchList.length; i += BATCH) {
         const batchNo = Math.floor(i / BATCH) + 1;
@@ -617,6 +620,12 @@ export default function App() {
   // literally /delayed_quotes/), so asking more often than once a minute returns the
   // same numbers and only burns rate limit. Three gates must all hold — the tab is
   // actually being looked at, the US market is open, and the user hasn't opted out.
+  // Error lines read "SYMBOL: reason", but a batch-level failure reads "batch 2: timeout"
+  // and an API one "API Error: ...", so only keep heads that are actually a holding —
+  // retrying "batch 2" would fetch nothing.
+  const failedSymbols = [...new Set(priceErrors.map(e => e.split(":")[0].trim()))]
+    .filter(sym => holdings.some((h:any) => !h.hidden && String(h.symbol).toUpperCase() === sym.toUpperCase()));
+
   const refreshRef = useRef(refreshPrices);
   refreshRef.current = refreshPrices; // always call the latest closure, never a stale `holdings`
   const lastPollRef = useRef(0);
@@ -1505,7 +1514,15 @@ export default function App() {
               <div style={{background:"var(--card)",border:"1px solid var(--loss)",borderRadius:8,padding:12,marginBottom:12,color:"var(--loss)"}}>
                 <div style={{fontWeight:700,fontSize:13,marginBottom:6}}>⚠️ ดึงราคาไม่ได้ ({priceErrors.length} ตัว)</div>
                 {priceErrors.map((e,i)=><div key={i} style={{fontSize:11,wordBreak:"break-all",marginBottom:2}}>• {e}</div>)}
-                <button onClick={()=>setPriceErrors([])} style={{marginTop:8,background:"none",border:"1px solid var(--loss)",borderRadius:4,color:"var(--loss)",fontSize:11,cursor:"pointer",padding:"2px 8px"}}>✕ ปิด</button>
+                <div style={{display:"flex",gap:8,marginTop:8,flexWrap:"wrap"}}>
+                  {failedSymbols.length>0&&(
+                    <button onClick={()=>refreshPrices(false,failedSymbols)} disabled={refreshing}
+                      style={{background:"none",border:"1px solid var(--loss)",borderRadius:4,color:"var(--loss)",fontSize:11,cursor:refreshing?"default":"pointer",padding:"2px 8px",opacity:refreshing?0.5:1}}>
+                      ↻ ลองใหม่เฉพาะที่พลาด ({failedSymbols.length})
+                    </button>
+                  )}
+                  <button onClick={()=>setPriceErrors([])} style={{background:"none",border:"1px solid var(--loss)",borderRadius:4,color:"var(--loss)",fontSize:11,cursor:"pointer",padding:"2px 8px"}}>✕ ปิด</button>
+                </div>
               </div>
             )}
 
