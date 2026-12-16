@@ -321,6 +321,15 @@ const splitRow = (symbol: string, iso: string, qtyStr: string, side: "+" | "-"):
 export function parseActivityText(text: string, hints?: Record<string, string>, known?: string[], monthHints?: Record<string, { mon: string; year: string }>): OcrParseResult {
   const knownSet = new Set((known ?? []).map(s => s.toUpperCase()));
   const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+  // Which screen this is, decided once for the page. The Thai STOCK layout labels every
+  // block "จำนวนหุ้น"; its sell headers print "<qty> หุ้น" and NEVER a money total, so a
+  // total-style header there is structurally a BUY. That already held per line, but only
+  // where OCR left some Thai on the header itself — on th-stock-20/21 it renders ซื้อ as
+  // "#9"/"Ho", leaving "#9 IONQ 2.94 USD" with no Thai glyph and the side flagged on a
+  // page that cannot contain a sell of that shape. The English screen DOES print a total
+  // on sells, hence the gate on the page's own Thai labels. Gold is excluded twice over:
+  // its pages say "น้ำหนัก … oz" instead, and flush re-flags a gold block regardless.
+  const thaiStockPage = /นวนห/.test(despace(text));
   const rows: OcrTxRow[] = [];
   let incomplete = 0;
   const partials: PartialBlock[] = [];
@@ -535,7 +544,7 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
         if (sellWord) side = "S";
         else if (buyWord) side = "B";
         else if (bahtTotal && !sellM) side = "B";
-        else if (anyTotal && !sellM && !gold && /[฀-๿]/.test(line)) {
+        else if (anyTotal && !sellM && !gold && (/[฀-๿]/.test(line) || thaiStockPage)) {
           // Thai STOCK layout: a sell header prints "<qty> หุ้น", never a money total —
           // so a total-style Thai header is structurally a BUY even when USD-funded.
           // (English headers do print totals on sells → Thai-glyph guard; gold sells

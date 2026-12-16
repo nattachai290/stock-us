@@ -365,6 +365,24 @@ Shares 0.1740529`;
   const m = mergeParses(parseActivityText(t), parseActivityText(t));
   check("thai-stock USD total: confident B, no side flag", m.rows[0]?.side === "B" && !m.rows[0]?.flags.some(f => f.includes("ซื้อ/ขาย")), JSON.stringify(m.rows[0]));
 
+  // Nothing Thai left ON the header ("#9 IONQ 2.94 USD" — ซื้อ rendered as "#9"), but the
+  // page around it is the Thai stock screen, which has no sell of that shape. Structural
+  // B, no flag.
+  const noThaiHdr = `#9 IONQ 2.94 USD
+ราคาที่ได้จริง 21.15 25 พ.ย. 69 - 20:38:43 น.
+จำนวนหุ้น 0.1385342`;
+  const mNT = mergeParses(parseActivityText(noThaiHdr), parseActivityText(noThaiHdr));
+  check("thai page, no Thai on the header: confident B, no side flag",
+    mNT.rows[0]?.side === "B" && !mNT.rows[0]?.flags.some(f => f.includes("ซื้อ/ขาย")), JSON.stringify(mNT.rows[0]));
+  // The same header on an ENGLISH page has no such guarantee — a sell prints a total too.
+  const engPage = `#9 IONQ 2.94 USD
+Executed Price 21.15
+3 Jul 2026 - 06:03:10 PM
+Shares 0.1385342`;
+  const mEN = mergeParses(parseActivityText(engPage), parseActivityText(engPage));
+  check("english page, no side word: still flagged",
+    mEN.rows[0]?.flags.some(f => f.includes("ซื้อ/ขาย")), JSON.stringify(mEN.rows[0]));
+
   // ...but only for Thai lines: a mangled ENGLISH header (sells DO print USD totals) stays flagged
   const en = `8uy XYZ 12.09 USD
 Executed Price 325.00 3 Jul 2026 - 06:03:10 PM
