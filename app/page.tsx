@@ -1246,9 +1246,12 @@ export default function App() {
     if (q) list = list.filter((h:any)=>h.symbol.toUpperCase().includes(q) || (h.sector||"").toUpperCase().includes(q));
     if (sortBy === "trim") {
       // Only positions that are above target AND sitting on a gain — the same rule the
-      // cards and the detail sheet use — ordered by how much can be taken off the table.
-      list = list.filter((h:any)=>trimSuggestion(h, tv).amount > 0);
-      list.sort((a:any,b:any)=>trimSuggestion(b, tv).amount - trimSuggestion(a, tv).amount);
+      // cards and the detail sheet use — ordered by the sell size the row itself shows
+      // (~$proceeds), not by the gain inside it: a big trim held at a thin margin should
+      // still rank above a small one bought cheaply.
+      const trims = new Map<any, ReturnType<typeof trimSuggestion>>(list.map((h:any)=>[h, trimSuggestion(h, tv)]));
+      list = list.filter((h:any)=>trims.get(h)!.amount > 0);
+      list.sort((a:any,b:any)=>trims.get(b)!.proceeds - trims.get(a)!.proceeds);
       return list;
     }
     if (sortBy === "under") {
