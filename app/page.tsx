@@ -1246,9 +1246,12 @@ export default function App() {
     if (q) list = list.filter((h:any)=>h.symbol.toUpperCase().includes(q) || (h.sector||"").toUpperCase().includes(q));
     if (sortBy === "trim") {
       // Only positions that are above target AND sitting on a gain — the same rule the
-      // cards and the detail sheet use — ordered by how much can be taken off the table.
-      list = list.filter((h:any)=>trimSuggestion(h, tv).amount > 0);
-      list.sort((a:any,b:any)=>trimSuggestion(b, tv).amount - trimSuggestion(a, tv).amount);
+      // cards and the detail sheet use — ordered by the sell size the row itself shows
+      // (~$proceeds), not by the gain inside it: a big trim held at a thin margin should
+      // still rank above a small one bought cheaply.
+      const trims = new Map<any, ReturnType<typeof trimSuggestion>>(list.map((h:any)=>[h, trimSuggestion(h, tv)]));
+      list = list.filter((h:any)=>trims.get(h)!.amount > 0);
+      list.sort((a:any,b:any)=>trims.get(b)!.proceeds - trims.get(a)!.proceeds);
       return list;
     }
     if (sortBy === "under") {
@@ -1653,7 +1656,7 @@ export default function App() {
                             {target>0&&<div style={{background:"var(--line)",borderRadius:3,height:4,overflow:"hidden"}}><div style={{width:`${Math.min(barPct,100)}%`,height:"100%",background:barColor,borderRadius:3}}/></div>}
                             {over>0&&<div style={{fontSize:10,color:"var(--loss)",marginTop:1}}>เกิน +${overAmt.toFixed(2)}</div>}
                             {/* Same helper the cards, the detail sheet and the แนะนำขาย filter use */}
-                            {(()=>{const t=trimSuggestion(h,tv);return t.amount>0?<div style={{fontSize:10,color:"var(--loss)",marginTop:1,fontWeight:600}}>ขาย {t.shares.toFixed(4)} หุ้น <span style={{color:"var(--faint)",fontWeight:400}}>· เก็บกำไร +${t.amount.toLocaleString("en",{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>:null;})()}
+                            {(()=>{const t=trimSuggestion(h,tv);return t.amount>0?<div style={{fontSize:10,color:"var(--loss)",marginTop:1,fontWeight:600}}>ขาย {t.shares.toFixed(4)} หุ้น (~${t.proceeds.toLocaleString("en",{minimumFractionDigits:2,maximumFractionDigits:2})}) <span style={{color:"var(--faint)",fontWeight:400}}>· เก็บกำไร +${t.amount.toLocaleString("en",{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>:null;})()}
                             {(()=>{const a=addSuggestion(h,tv);return a.amount>0?<div style={{fontSize:10,color:"var(--gain)",marginTop:1}}>ซื้อ {a.shares.toFixed(4)} หุ้น <span style={{color:"var(--faint)"}}>(~${a.amount.toLocaleString("en",{minimumFractionDigits:2,maximumFractionDigits:2})}) ถึงเป้า{a.belowCostPct<0?` · ต่ำกว่าทุน ${a.belowCostPct.toFixed(1)}%`:""}</span></div>:null;})()}
                           </td>
                           <td style={{padding:"8px 4px",textAlign:"center",whiteSpace:"nowrap"}}>

@@ -67,7 +67,7 @@ export default function HoldingsList({ holdings, tv, pc, onSelect }: {
 
             {trim.amount > 0 && (
               <div style={{ fontSize: 10.5, color: "var(--loss)", marginTop: 4 }}>
-                ขาย {trim.shares.toFixed(4)} หุ้น · เก็บกำไร +${trim.amount.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                ขาย {trim.shares.toFixed(4)} หุ้น (~${trim.proceeds.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) · เก็บกำไร +${trim.amount.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
             )}
 
