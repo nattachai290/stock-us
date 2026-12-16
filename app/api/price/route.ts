@@ -61,12 +61,23 @@ const toNum = (v: any) => {
   return Number.isFinite(n) ? n : null;
 };
 
+// CNBC writes class shares with a dot (BRK-B -> BRK.B), so a dashed holding has to be
+// asked for both ways — the Cboe path above already does this, and the fallback not doing
+// it is why a dashed symbol could miss at BOTH sources and report "not found". The dashless
+// form is deliberately left out: unlike a dot, it can collide with a different real ticker.
+const cnbcVariants = (symbol: string) =>
+  symbol.includes("-") ? [symbol, symbol.replace(/-/g, ".")] : [symbol];
+
 async function fetchCnbcBatch(symbols: string[]): Promise<Map<string, QuoteResult>> {
   const out = new Map<string, QuoteResult>();
   if (!symbols.length) return out;
+  // Every variant maps back to the portfolio's own spelling, so a quote found as "BRK.B"
+  // is returned under "BRK-B" — the client matches quotes to holdings by symbol.
+  const asked = new Map<string, string>(); // variant (upper) -> symbol as the caller spells it
+  for (const sym of symbols) for (const v of cnbcVariants(sym)) asked.set(v.toUpperCase(), sym);
   // CNBC wants pipe-separated symbols in one param (repeated params merge into a
   // single bad ticker).
-  const qs = `symbols=${encodeURIComponent(symbols.join("|"))}`;
+  const qs = `symbols=${encodeURIComponent([...asked.keys()].join("|"))}`;
   const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?${qs}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8000);
@@ -83,10 +94,13 @@ async function fetchCnbcBatch(symbols: string[]): Promise<Map<string, QuoteResul
   let quotes = json?.FormattedQuoteResult?.FormattedQuote ?? json?.QuickQuoteResult?.QuickQuote ?? [];
   if (!Array.isArray(quotes)) quotes = [quotes];
   for (const q of quotes) {
-    const sym = String(q?.symbol ?? "").toUpperCase();
+    const got = String(q?.symbol ?? "").toUpperCase();
+    const sym = asked.get(got);                  // back to the caller's spelling
     if (!sym || Number(q?.code) !== 0) continue; // code 0 = valid quote
     const price = toNum(q?.last);
     if (price == null) continue;
+    // Both variants can come back; an exact match on the requested symbol wins.
+    if (out.has(sym) && got !== sym.toUpperCase()) continue;
     let changePct = toNum(q?.change_pct);
     if (changePct == null) {
       const prev = toNum(q?.previous_day_closing);
@@ -169,7 +183,9 @@ export async function GET(request: NextRequest) {
   const misses = results.filter(r => r.error && !isGoldSymbol(r.symbol)).map(r => r.symbol);
   if (misses.length) {
     const cnbc = new Map<string, QuoteResult>();
-    for (const grp of chunk(misses, 40)) {
+    // 20, not 40: a dashed symbol now expands to two variants, so the request carries at
+    // most the same number of symbols it did before.
+    for (const grp of chunk(misses, 20)) {
       const m = await fetchCnbcBatch(grp);
       m.forEach((v, k) => cnbc.set(k, v));
       await sleep(150);
