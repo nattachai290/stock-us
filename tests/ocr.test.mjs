@@ -290,6 +290,54 @@ Shares 0.1740529`;
 }
 
 {
+  // A separator OCR swallowed outright — three shapes, all seen on th-stock-20/21.
+  // The count: the broker always prints 7 decimals after a single digit, so one digit
+  // too many can only be a lost point. It is rebuilt, and flagged because nothing on a
+  // BAHT row can confirm it (the FX rate isn't printed).
+  const baht = `ซื้อ RXRX 99.98 บาท
+ราคาที่ได้จริง 2.56 25 พ.ย. 69 - 20:40:08 น.
+จำนวนหุ้น 11367187`;
+  let m = mergeParses(parseActivityText(baht), parseActivityText(baht));
+  check("lost count point: rebuilt from the 7-decimal format",
+    m.rows[0]?.csv === "25/11/2026 20:40,B,RXRX,1.1367187,2.56", m.rows[0]?.csv);
+  check("lost count point: flagged when nothing confirms it",
+    m.rows[0]?.flags.some(f => f.includes("จุดทศนิยม")), JSON.stringify(m.rows[0]?.flags));
+  // Same row with a USD total: count x price lands on it, which IS the confirmation.
+  const usd = baht.replace("99.98 บาท", "2.91 USD");
+  m = mergeParses(parseActivityText(usd), parseActivityText(usd));
+  check("lost count point: no flag once the total proves it",
+    m.rows[0]?.csv === "25/11/2026 20:40,B,RXRX,1.1367187,2.56" && !m.rows[0]?.flags.length, JSON.stringify(m.rows[0]));
+  // Two digits too many: a point misread AS a digit would land it in the wrong place,
+  // so the token is left exactly as read — wrong-looking and flagged, never rewritten.
+  const long = baht.replace("11367187", "011367187");
+  m = mergeParses(parseActivityText(long), parseActivityText(long));
+  check("overlong count is NOT rebuilt", m.rows[0]?.csv.split(",")[3] === "011367187", m.rows[0]?.csv);
+
+  // The time: "1116:34" is HH:MM:SS with the first colon gone. Without it the date line
+  // doesn't parse at all and the whole transaction is lost.
+  const noColon = `ซื้อ NOW 3.00 USD
+ราคาที่ได้จริง 100.55 10 พ.ย. 69 - 1116:34 น.
+จำนวนหุ้น 0.0297364`;
+  m = mergeParses(parseActivityText(noColon), parseActivityText(noColon));
+  check("lost time colon: row still reads", m.rows[0]?.csv === "10/11/2026 11:16,B,NOW,0.0297364,100.55", m.rows[0]?.csv);
+  const badTime = noColon.replace("1116:34", "9976:34");   // 99h / 76m — not a time
+  m = mergeParses(parseActivityText(badTime), parseActivityText(badTime));
+  check("out-of-range digits are not made into a time", m.rows.length === 0, JSON.stringify(m.rows[0]));
+
+  // The price: "2115" is 21.15. Only the row's own USD total says where the point goes —
+  // 2.115/211.5 are out by a factor of ten against what the screen says was paid.
+  const px = `ซื้อ IONQ 2.94 USD
+ราคาที่ได้จริง 2115 25 พ.ย. 69 - 20:38:43 น.
+จำนวนหุ้น 0.1385342`;
+  m = mergeParses(parseActivityText(px), parseActivityText(px));
+  check("lost price point: settled by the row's total", m.rows[0]?.csv.split(",")[4] === "21.15", m.rows[0]?.csv);
+  // A baht total can't settle it (unknown FX), so the row is left unread rather than guessed.
+  const pxBaht = px.replace("2.94 USD", "99.95 บาท");
+  m = mergeParses(parseActivityText(pxBaht), parseActivityText(pxBaht));
+  check("lost price point: not guessed without a USD total", m.rows.length === 0, JSON.stringify(m.rows[0]));
+}
+
+{
   // Cross-text confirmation: pass B's parse tripped on the row (month mangled beyond
   // repair) but its raw text still carries the price+time line and the oz line — the
   // "seen in one pass" flag must clear. Without that evidence the flag stays.
@@ -876,11 +924,20 @@ const TH_STOCK_MORE = {
   // other fixture is a fraction, and CELH is priced in USD on a page whose other five rows
   // are baht — so the batch FX reference has to ignore it rather than average it in.
   "th-stock-19.jpg": ["23/07/2026 08:30,B,RXRX,1.0034129,2.93","23/07/2026 08:29,B,LMT,0.0053551,549.00","23/07/2026 08:29,B,ISRG,0.0086930,338.20","23/07/2026 08:28,B,FSLR,0.0141652,207.55","23/07/2026 08:28,B,AXON,0.0058848,499.59","21/07/2026 11:57,B,CELH,0.1036287,28.66"],
+  // The first page where the per-row TOTAL switches currency MID-PAGE: RXRX and KTOS are
+  // in baht, the three below them in USD. th-stock-19 had one odd row out of six; here it
+  // is half the page, so a batch FX reference taken over the whole page is nonsense and
+  // the baht/USD split has to be read per row. ACHR also holds more than one share.
+  "th-stock-20.jpg": ["25/11/2026 20:40,B,RXRX,1.1367187,2.56","25/11/2026 20:39,B,KTOS,0.1066324,27.29","25/11/2026 20:38,B,IONQ,0.1385342,21.15","25/11/2026 20:38,B,ACHR,1.0654545,2.75","24/11/2026 21:55,B,NFLX,0.0499508,59.0580"],
+  // Same account, all-USD totals. Carries the two-letter ticker ZS and NOW, which is an
+  // ordinary English word the ticker match can swallow into the Thai label around it.
+  // 08:29 holds TWO different transactions (PLTR and FTNT), as 20:38 does on page 20.
+  "th-stock-21.jpg": ["13/11/2026 17:40,B,AXON,0.0096044,307.15","11/11/2026 08:30,B,ZS,0.0148396,200.14","11/11/2026 08:29,B,PLTR,0.0171319,173.36","11/11/2026 08:29,B,FTNT,0.0233307,127.30","10/11/2026 11:16,B,NOW,0.0297364,100.55"],
 };
 // Set only where a fixture genuinely can't be read whole. OXY and V used to land here;
 // both read fine once the invert direction stopped being assumed, so the map is empty.
 const TH_EXP_INC = {};
-const TH_MIN_EXACT = { "th-stock-3.jpg":4, "th-stock-4.jpg":2, "th-stock-5.jpg":1, "th-stock-6.jpg":2, "th-stock-7.jpg":5, "th-stock-8.jpg":3, "th-stock-9.jpg":2, "th-stock-10.jpg":2, "th-stock-11.jpg":4, "th-stock-12.jpg":2, "th-stock-13.jpg":2, "th-stock-14.jpg":2, "th-stock-15.jpg":2, "th-stock-16.jpg":2, "th-stock-17.jpg":2, "th-stock-18.jpg":2, "th-stock-19.jpg":2 };
+const TH_MIN_EXACT = { "th-stock-3.jpg":4, "th-stock-4.jpg":2, "th-stock-5.jpg":1, "th-stock-6.jpg":2, "th-stock-7.jpg":5, "th-stock-8.jpg":3, "th-stock-9.jpg":2, "th-stock-10.jpg":2, "th-stock-11.jpg":4, "th-stock-12.jpg":2, "th-stock-13.jpg":2, "th-stock-14.jpg":2, "th-stock-15.jpg":2, "th-stock-16.jpg":2, "th-stock-17.jpg":2, "th-stock-18.jpg":2, "th-stock-19.jpg":2, "th-stock-20.jpg":2, "th-stock-21.jpg":2 };
 
 // eng+tha main passes + an eng-only rescue pass, using the exact self-hosted data
 // the browser ships (public/tesseract) — mirrors OcrImport.tsx
@@ -999,9 +1056,9 @@ const CASES = [
   // none of them may be reported as unread
   { name: "th-stock-19.jpg picked twice", imgs: [FIX("th-stock-19.jpg"), FIX("th-stock-19.jpg")], truth: TH_STOCK_MORE["th-stock-19.jpg"] },
   // ── many files at once ──
-  // Every Thai stock page in one pick (85 rows): the batch must read exactly like the
+  // Every Thai stock page in one pick (95 rows): the batch must read exactly like the
   // pages do one by one.
-  { name: "all 17 Thai stock pages picked at once", imgs: TH_FILES.map(FIX), truth: union(TH_FILES) },
+  { name: "all 19 Thai stock pages picked at once", imgs: TH_FILES.map(FIX), truth: union(TH_FILES) },
   // The picker's order is not the list's order — Android returns files in whatever
   // order it likes. Reversed and shuffled must give the same rows.
   { name: "6 pages picked in reverse order", imgs: TH_FILES.slice(0, 6).reverse().map(FIX), truth: union(TH_FILES.slice(0, 6)) },
@@ -1107,7 +1164,9 @@ console.log(`\ndigit-only re-reads applied: ${repairsMade}`);
 // Aggregate regression floor (so a code change that tanks recall is caught), reported honestly
 const pct = Math.round(exactTotal / truthTotal * 100);
 console.log(`\nOCR exact recall overall: ${exactTotal}/${truthTotal} rows (${pct}%) — ผ่านสะอาด ${cleanTotal} · ติดธงให้ตรวจ ${flagOkTotal + flagWrongTotal} (ค่าถูก ${flagOkTotal}, ค่าคลาดเคลื่อน ${flagWrongTotal}) · หายไป ${missTotal} · อ่านไม่ครบ ${incTotal}`);
-check(`recall did not regress (>= 118/${truthTotal})`, exactTotal >= 118, `got ${exactTotal}`);
+// 404/404 as this lands, with every fixture read whole. The floor leaves four rows of
+// slack for tesseract-version drift — any bigger drop is a regression to investigate.
+check(`recall did not regress (>= 400/${truthTotal})`, exactTotal >= 400, `got ${exactTotal}`);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
