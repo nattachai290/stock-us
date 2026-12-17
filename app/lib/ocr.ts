@@ -23,6 +23,7 @@ export type OcrTxRow = {
   monthInferred?: boolean; // month was filled from same-month neighbours, not read — flag
   monthReadAs?: string;    // what OCR actually rendered the month token as ("A.A.")
   monthBracketed?: boolean;// inferred month proven by the anchors immediately either side
+  qtyDotRestored?: boolean;// the count's decimal point was rebuilt from the 7-digit format
 };
 
 // `partials` fingerprints each unfinished block by whatever numbers it did get: a block
@@ -139,12 +140,33 @@ const qtyFix = (s: string, dp: number) => {
     }
   }
   for (const v of variants) if ((v.split(".")[1] || "").length === dp) return v;
+  // No point anywhere, and exactly one digit more than the fixed format: OCR swallowed
+  // the separator ("11367187" for 1.1367187). The broker always prints `dp` decimals and
+  // every count on these pages has a single digit in front, so there is only one place
+  // the point can go. A LONGER run is left alone — a point misread AS a digit would put
+  // it in the wrong place, and a review flag beats a wrong value.
+  const digits = variants[0].replace(/\D/g, "");
+  if (!variants[0].includes(".") && digits.length === dp + 1)
+    return digits.slice(0, 1) + "." + digits.slice(1);
   return variants[0];
 };
+// The point above was reconstructed from the format, not read off the screen, so the row
+// says so unless the arithmetic confirms it (see emitRow).
+const qtyDotWasRestored = (raw: string, fixed: string) => !raw.includes(".") && fixed.includes(".");
 // Ticker shapes: a plain symbol (NVDA) or a class share, which the broker prints with a
 // dot (BRK.B) while the portfolio and importer store it with a dash (BRK-B). Matching only
 // [A-Z]{1,6} truncated "BRK.B" to "BRK" — a valid-LOOKING symbol, so it was emitted with no
 // flag at all. SCAN_TICKER finds one in a line; TICKER_OK validates an already-picked one.
+// "10 พ.ย. 69 - 1116:34 น." — the first colon of the time is gone, and with it the whole
+// date line, which takes the transaction with it. The broker always prints HH:MM:SS, so
+// four digits in front of a lone colon can only be HH and MM with the separator lost;
+// the same goes for MM and SS behind one. Put it back only when every part is in range.
+const fixTimeColon = (s: string) =>
+  s.replace(/(?<![\d:])(\d{2})(\d{2}):(\d{2})(?!\d)/g, (m, h, mi, se) =>
+      +h <= 23 && +mi <= 59 && +se <= 59 ? `${h}:${mi}:${se}` : m)
+   .replace(/(?<!\d)(\d{1,2}):(\d{2})(\d{2})(?!\d)/g, (m, h, mi, se) =>
+      +h <= 23 && +mi <= 59 && +se <= 59 ? `${h}:${mi}:${se}` : m);
+
 const SCAN_TICKER = /\b([A-Z]{1,6}(?:[.\-][A-Z]{1,2})?)\b/g;
 const TICKER_OK = /^[A-Z]{1,6}(-[A-Z]{1,2})?$/;
 const normTicker = (t: string) => t.toUpperCase().replace(/\./g, "-");
@@ -299,6 +321,15 @@ const splitRow = (symbol: string, iso: string, qtyStr: string, side: "+" | "-"):
 export function parseActivityText(text: string, hints?: Record<string, string>, known?: string[], monthHints?: Record<string, { mon: string; year: string }>): OcrParseResult {
   const knownSet = new Set((known ?? []).map(s => s.toUpperCase()));
   const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+  // Which screen this is, decided once for the page. The Thai STOCK layout labels every
+  // block "จำนวนหุ้น"; its sell headers print "<qty> หุ้น" and NEVER a money total, so a
+  // total-style header there is structurally a BUY. That already held per line, but only
+  // where OCR left some Thai on the header itself — on th-stock-20/21 it renders ซื้อ as
+  // "#9"/"Ho", leaving "#9 IONQ 2.94 USD" with no Thai glyph and the side flagged on a
+  // page that cannot contain a sell of that shape. The English screen DOES print a total
+  // on sells, hence the gate on the page's own Thai labels. Gold is excluded twice over:
+  // its pages say "น้ำหนัก … oz" instead, and flush re-flags a gold block regardless.
+  const thaiStockPage = /นวนห/.test(despace(text));
   const rows: OcrTxRow[] = [];
   let incomplete = 0;
   const partials: PartialBlock[] = [];
@@ -309,7 +340,7 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
   // month must share it. We collect every readable (day,month,year) as a positional
   // "anchor" (including section headers), and defer blocks whose month didn't resolve
   // until after the pass, then fill them only when the bracketing anchors agree.
-  type Draft = Partial<OcrTxRow> & { pendDay?: string; pendHH?: string; pendMM?: string; pendYear?: string; ord?: number; monthReadAs?: string; isCA?: boolean; caOutStr?: string; zeroTicker?: boolean };
+  type Draft = Partial<OcrTxRow> & { pendDay?: string; pendHH?: string; pendMM?: string; pendYear?: string; ord?: number; monthReadAs?: string; isCA?: boolean; caOutStr?: string; zeroTicker?: boolean; rawPrice?: string };
   let cur: Draft | null = null;
   const anchors: { ord: number; mon: string; year: number }[] = [];
   const pending: Draft[] = [];
@@ -322,6 +353,9 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
     if (c.currency === "USD" && c.total) {
       const expect = c.qty! * c.price!;
       check = Math.abs(expect - c.total) <= Math.max(0.6, c.total * 0.03) ? "ok" : "mismatch";
+      // count x price landing on the printed total IS the proof that the rebuilt decimal
+      // point sits where the format says it does — no review flag needed.
+      if (check === "ok") c.qtyDotRestored = false;
     }
     const symbol = c.isGold ? "XAUUSD" : c.symbol!;
     const d = new Date(c.iso!);
@@ -335,6 +369,7 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
       sideUncertain: c.sideUncertain, symbolFromHint: c.symbolFromHint,
       symbolHintMismatch: c.symbolHintMismatch, symbolCorrected: c.symbolCorrected,
       monthInferred: c.monthInferred, monthReadAs: c.monthReadAs, monthBracketed: c.monthBracketed,
+      qtyDotRestored: c.qtyDotRestored,
     });
   };
 
@@ -392,6 +427,21 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
     if (!cur.isGold && cur.symbol && knownSet.size && !knownSet.has(cur.symbol)) {
       const cands = [...knownSet].filter(k => editDist1(cur!.symbol!, k) || classOf(cur!.symbol!, k));
       if (cands.length === 1) { cur.symbolCorrected = cur.symbol; cur.symbol = cands[0]; }
+    }
+    // Price with its point dropped. The row's own total settles where it goes: of the
+    // handful of positions, only one makes count x price the amount the screen says was
+    // paid, and the rest are out by a factor of ten or more. This needs a USD total — a
+    // baht one would need the FX rate, which the page never prints — and an ambiguous or
+    // unverifiable candidate is left out entirely rather than guessed at.
+    if (cur.price == null && cur.rawPrice && cur.qty && cur.currency === "USD" && cur.total) {
+      const d = cur.rawPrice, tol = Math.max(0.02, cur.total * 0.02);
+      const hits: string[] = [];
+      for (let i = 1; i < d.length; i++) {
+        const cand = d.slice(0, i) + "." + d.slice(i);
+        const v = parseFloat(cand);
+        if (v > 0 && Math.abs(v * cur.qty - cur.total) <= tol) hits.push(cand);
+      }
+      if (hits.length === 1) { cur.priceStr = hits[0]; cur.price = parseFloat(hits[0]); }
     }
     // A ticker that OCR mangled must not be emitted with a wrong symbol
     const cleanSym = cur.isGold || (cur.symbol && TICKER_OK.test(cur.symbol) && !NOT_TICKERS.has(cur.symbol));
@@ -494,7 +544,7 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
         if (sellWord) side = "S";
         else if (buyWord) side = "B";
         else if (bahtTotal && !sellM) side = "B";
-        else if (anyTotal && !sellM && !gold && /[฀-๿]/.test(line)) {
+        else if (anyTotal && !sellM && !gold && (/[฀-๿]/.test(line) || thaiStockPage)) {
           // Thai STOCK layout: a sell header prints "<qty> หุ้น", never a money total —
           // so a total-style Thai header is structurally a BUY even when USD-funded.
           // (English headers do print totals on sells → Thai-glyph guard; gold sells
@@ -527,7 +577,7 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
     // block was cut off (no header) contributes its month to bracket nearby ambiguous
     // rows. Runs regardless of whether a block is currently open.
     {
-      const pd = parseThaiDate(line.replace(/\](?=\d)/g, "1").replace(/(?<=\d)\]/g, "1"));
+      const pd = parseThaiDate(fixTimeColon(line.replace(/\](?=\d)/g, "1").replace(/(?<=\d)\]/g, "1")));
       if (pd?.mon) anchors.push({ ord: li, mon: pd.mon, year: toCEYear(pd.year) });
     }
     if (!cur) continue;
@@ -560,7 +610,7 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
     // price sits on this same line before the day, so grab it here too. The time
     // separator tolerates a misread dot ("17.14:24"); "]" next to a digit is a 1.
     if (!cur.iso && !cur.pendDay) {
-      const numLine = line.replace(/\](?=\d)/g, "1").replace(/(?<=\d)\]/g, "1");
+      const numLine = fixTimeColon(line.replace(/\](?=\d)/g, "1").replace(/(?<=\d)\]/g, "1"));
       const pd = parseThaiDate(numLine);
       if (pd) {
         // Month read here → use it. Else borrow the month a tha-only pass read for this
@@ -575,8 +625,16 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
           // 2 or 4, e.g. 48.35 / 449.8440). Searching only the pre-date prefix means a
           // mangled price can never be silently replaced by the time digits. A thousands
           // separator read as a space ("3 130.88") is joined first.
-          const pm = pd.prefix.replace(/(\d)\s+(?=\d{3}\.\d{2})/g, "$1").match(/([\d,.OolI|]+\.\d{2,})/);
+          const pre = pd.prefix.replace(/(\d)\s+(?=\d{3}\.\d{2})/g, "$1");
+          const pm = pre.match(/([\d,.OolI|]+\.\d{2,})/);
           if (pm) { const v = toNum(pm[1]); if (v > 0) { cur.price = v; cur.priceStr = numFix(pm[1]); } }
+          // No point at all ("2115" for 21.15). Where the point goes is decided at flush,
+          // once the count is in and the row's own total can settle it — nothing is
+          // reconstructed from the digits alone.
+          else {
+            const dm2 = pre.match(/(?:^|\s)([\dOolI|]{3,8})\s*$/);
+            if (dm2) cur.rawPrice = numFix(dm2[1]);
+          }
         }
       }
     }
@@ -598,7 +656,7 @@ export function parseActivityText(text: string, hints?: Record<string, string>, 
     const setQty = (raw: string, dp: number) => {
       const f = qtyFix(raw, dp);
       const v = parseFloat(f);
-      if (v > 0) { cur!.qty = v; cur!.qtyStr = f; }
+      if (v > 0) { cur!.qty = v; cur!.qtyStr = f; cur!.qtyDotRestored = qtyDotWasRestored(raw, f); }
     };
     const s = line.match(/Shares[\s:]*([\d.,OolI|\]]+)/i);
     if (s && cur.qty == null) setQty(s[1], 7);
@@ -755,6 +813,7 @@ export function mergeParses(a: OcrParseResult, b: OcrParseResult, texts?: { a?: 
 
   const finalize = (best: OcrTxRow, side: OcrTxRow["side"], flags: string[], valuesOk = false) => {
     if (best.monthInferred && !best.monthBracketed) flags.push(`OCR อ่านเดือนได้ "${best.monthReadAs}" — เดาเป็นเดือน ${best.csv.slice(3, 5)} จากรายการข้างเคียง ตรวจกับรูป`);
+    if (best.qtyDotRestored) flags.push(`OCR อ่านจำนวนหุ้นไม่เจอจุดทศนิยม — เติมเป็น ${best.qtyStr} ตามรูปแบบ 7 หลัก ตรวจกับรูป`);
     if (best.symbolFromHint) flags.push("ชื่อหุ้นอ่านจากรอบภาษาอังกฤษ — ตรวจกับรูป");
     if (best.symbolHintMismatch) flags.push(`รอบภาษาอังกฤษอ่านชื่อหุ้นเป็น ${best.symbolHintMismatch} — ตรวจกับรูป`);
     if (best.symbolCorrected) flags.push(`OCR อ่านได้ "${best.symbolCorrected}" — แก้เป็น ${best.symbol} ตามหุ้นในพอร์ต ตรวจกับรูป`);
